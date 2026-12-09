@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SingTun — TUN Koruma</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+        </span>
+        <span class="brand-title">SingTun</span>
+        <span class="badge badge-muted">TUN-ONLY</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="uac-pill" class="badge badge-neutral" title="Yönetici Yetkisi Durumu">Kontrol...</span>
+        <button id="btn-toggle-logs" class="icon-btn" type="button" aria-expanded="false" aria-controls="log-drawer" aria-label="Canlı logları aç veya kapat" title="Canlı Loglar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- UAC Elevation Warning -->
+    <section id="uac-banner" class="alert-banner alert-danger hidden" role="alert">
+      <div class="alert-copy">
+        <svg class="alert-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <line x1="12" y1="9" x2="12" y2="13" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+        <div>
+          <strong>Yönetici Yetkisi Gerekli</strong>
+          <p>Wintun sanal ağ kartı ve sızıntısız yönlendirme tablosu için yönetici izni zorunludur.</p>
+        </div>
+      </div>
+      <button id="btn-relaunch-admin" class="btn btn-danger-outline" type="button">
+        Yönetici Olarak Yeniden Başlat
+      </button>
+    </section>
+
+    <!-- Binary Setup Banner -->
+    <section id="binary-banner" class="alert-banner alert-warn hidden" aria-live="polite">
+      <div class="alert-copy">
+        <svg class="alert-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+        <div>
+          <strong>Çekirdek Dosyaları Eksik</strong>
+          <p id="binary-missing-text">bin/ klasöründe sing-box.exe veya wintun.dll bulunamadı.</p>
+        </div>
+      </div>
+      <button id="btn-download-bins" class="btn btn-secondary" type="button">
+        Resmi Çekirdeği İndir
+      </button>
+    </section>
+
+    <!-- Inline Notification -->
+    <div id="feedback-bar" class="feedback-bar hidden" role="alert" aria-live="polite">
+      <span id="feedback-text"></span>
+      <button id="btn-close-feedback" class="icon-btn-sm" type="button" aria-label="Bildirimi kapat">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Hero Connection Card -->
+    <section class="card hero-card" aria-label="Bağlantı Durumu">
+      <div class="hero-top">
+        <div class="status-row">
+          <span id="status-dot" class="status-dot status-disconnected" aria-hidden="true"></span>
+          <span id="status-label" class="status-label">Bağlı Değil</span>
+        </div>
+        <div class="sni-pill" title="Aktif profil SNI / Host değeri">
+          <span class="sni-prefix">SNI:</span>
+          <span id="active-sni" class="mono">Seçili Yok</span>
+        </div>
+      </div>
+
+      <div class="hero-profile-line">
+        <span id="active-profile-name" class="active-name">Profil seçilmedi</span>
+        <span id="active-profile-meta" class="active-meta mono">Panodan vless:// veya vmess:// ekleyin</span>
+      </div>
+
+      <button id="btn-connect" class="btn btn-connect" type="button">
+        <svg id="connect-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+          <line x1="12" y1="2" x2="12" y2="12" />
+        </svg>
+        <span id="connect-btn-text">Bağlan</span>
+      </button>
+
+      <!-- Live Telemetry Strip -->
+      <div class="kpi-grid">
+        <div class="kpi-item">
+          <span class="kpi-label">İndirme</span>
+          <span id="speed-down" class="kpi-value mono">0 B/s</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-label">Yükleme</span>
+          <span id="speed-up" class="kpi-value mono">0 B/s</span>
+        </div>
+        <div class="kpi-item">
+          <div class="kpi-ping-head">
+            <span class="kpi-label">Gecikme</span>
+            <button id="btn-ping" class="icon-btn-xs" type="button" aria-label="Tünel gecikmesini ölç" title="Ping Ölç">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10" />
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+              </svg>
+            </button>
+          </div>
+          <span id="ping-value" class="kpi-value mono">— ms</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Leak & System Settings -->
+    <section class="card leak-card" aria-label="Sızıntı ve Sistem Koruması">
+      <div class="switch-row">
+        <div class="switch-text">
+          <span class="switch-title">IPv6 Engelle (Kota Koruması)</span>
+          <span class="switch-sub">Hücresel IPv6 trafiğinin tünel dışına kaçmasını önler</span>
+        </div>
+        <button id="toggle-ipv6" class="switch" type="button" role="switch" aria-checked="true" aria-label="IPv6 sızıntı engellemesini aç veya kapat">
+          <span class="switch-thumb"></span>
+        </button>
+      </div>
+      <div class="switch-divider"></div>
+      <div class="switch-row">
+        <div class="switch-text">
+          <span class="switch-title">Hotspot TTL=65 (Tethering Gizleme)</span>
+          <span class="switch-sub">Bağlıyken TTL 65 yapar, kesilince 128&apos;e döndürür</span>
+        </div>
+        <button id="toggle-ttl" class="switch" type="button" role="switch" aria-checked="true" aria-label="Hotspot TTL 65 korumasını aç veya kapat">
+          <span class="switch-thumb"></span>
+        </button>
+      </div>
+      <div class="switch-divider"></div>
+      <div class="switch-row">
+        <div class="switch-text">
+          <span class="switch-title">Açılışta Otomatik Başlat ve Bağlan</span>
+          <span class="switch-sub">Windows açılışında tepside gizli başlar ve ağ gelince bağlanır</span>
+        </div>
+        <button id="toggle-autostart" class="switch" type="button" role="switch" aria-checked="false" aria-label="Windows açılışında otomatik başlatma ve bağlanmayı aç veya kapat">
+          <span class="switch-thumb"></span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 3x-ui Subscription Card -->
+    <section id="subscription-card" class="card sub-card hidden" aria-label="Abonelik ve Kullanım">
+      <div class="sub-top">
+        <div>
+          <div class="sub-label">ABONELİK KULLANIMI</div>
+          <div id="sub-used-value" class="sub-used mono">—</div>
+        </div>
+        <div class="sub-actions">
+          <button id="btn-refresh-sub" class="btn btn-primary-sm" type="button">Yenile</button>
+          <button id="btn-remove-sub" class="btn btn-ghost-sm" type="button" title="Aboneliği Kaldır">Sil</button>
+        </div>
+      </div>
+      <div class="sub-meta-row">
+        <span id="sub-renewal-text" class="sub-renewal">Yenileme günü: —</span>
+        <span id="sub-updated-text" class="sub-updated mono"></span>
+      </div>
+      <div class="sub-day-row">
+        <label for="sub-reset-day" class="sub-day-label">Yenileme günü (1–31):</label>
+        <select id="sub-reset-day" class="select-sm mono" aria-label="Aylık yenileme günü">
+          <option value="auto">Otomatik (Sunucu)</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Profiles Card -->
+    <section class="card profiles-card" aria-label="Kayıtlı Profiller">
+      <div class="profiles-header">
+        <h2 class="section-title">Profiller</h2>
+        <div class="profiles-actions">
+          <button id="btn-paste-toggle" class="btn btn-ghost-sm" type="button" aria-expanded="false" aria-controls="manual-import-box">
+            Elle Yapıştır
+          </button>
+          <button id="btn-import-clipboard" class="btn btn-primary-sm" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            Panodan Ekle
+          </button>
+        </div>
+      </div>
+
+      <form id="manual-import-box" class="manual-import hidden">
+        <label class="sr-only" for="manual-uri-input">vless://, vmess:// veya abonelik http(s):// bağlantısı</label>
+        <input id="manual-uri-input" class="text-input mono" type="text" placeholder="vless://, vmess:// veya http(s):// abonelik..." autocomplete="off" />
+        <button class="btn btn-primary-sm" type="submit">Ekle</button>
+      </form>
+
+      <div id="profiles-list" class="profiles-list" role="listbox" aria-label="Profil listesi">
+        <!-- Rendered dynamically -->
+      </div>
+    </section>
+
+    <!-- Collapsible Live Log Drawer -->
+    <section id="log-drawer" class="card log-drawer hidden" aria-label="Canlı sing-box Logları">
+      <div class="log-header">
+        <span class="section-title">Canlı Loglar (sing-box)</span>
+        <div class="log-actions">
+          <button id="btn-clear-logs" class="btn btn-ghost-sm" type="button">Temizle</button>
+          <button id="btn-close-logs" class="btn btn-ghost-sm" type="button">Gizle</button>
+        </div>
+      </div>
+      <pre id="log-output" class="log-output mono"></pre>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

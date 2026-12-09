@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">SingTun</string>
+    <string name="tile_label">SingTun VPN</string>
+</resources>

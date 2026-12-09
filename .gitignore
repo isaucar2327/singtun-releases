@@ -1,0 +1,36 @@
+# Personal/runtime data & secrets (never commit)
+profiles.json
+settings.json
+ttl_backup.json
+config.json
+data/
+runtime/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.log
+*.env
+local.properties
+
+# Build & packaging outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+windows/build/
+windows/build_pending/
+windows/build_release_tmp/
+windows/dist/
+windows/dist_pending/
+windows/release_output/
+windows/bin/sing-box.exe
+windows/bin/wintun.dll
+android/.gradle/
+android/app/build/
+android/keystore/
+*.rar
+*.zip
+*.apk
