@@ -64,7 +64,7 @@ android {
                 "proguard-rules.pro"
             )
             val ks = signingConfigs.findByName("release")
-            if (ks?.storeFile?.exists() == true) {
+            if (ks?.storeFile?.isFile == true) {
                 signingConfig = ks
             }
         }

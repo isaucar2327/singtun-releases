@@ -3,13 +3,17 @@ package com.singtun.android.vpn
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.singtun.android.MainActivity
 import com.singtun.android.R
 import com.singtun.android.SingTunApp
@@ -101,7 +105,27 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
     }
     private val isDestroyed = AtomicBoolean(false)
     private val isForegroundPromoted = AtomicBoolean(false)
+    private val isPowerReceiverRegistered = AtomicBoolean(false)
+    private val isDevicePaused = AtomicBoolean(false)
     private val teardownLock = Any()
+
+    private val powerStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                    val pm = getSystemService(PowerManager::class.java)
+                    if (pm?.isDeviceIdleMode == true) {
+                        requestPauseIfRunning()
+                    } else {
+                        requestWakeIfPaused()
+                    }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    requestWakeIfPaused()
+                }
+            }
+        }
+    }
 
     @Volatile
     private var latestStartId: Int = -1
@@ -130,6 +154,7 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
         isDestroyed.set(false)
         SingTunStateStore.attachService(this)
         ensureNotificationChannel()
+        registerPowerStateReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -184,6 +209,7 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
 
     override fun onDestroy() {
         isDestroyed.set(true)
+        unregisterPowerStateReceiver()
         SingTunStateStore.markStopRequested()
         interruptInFlightStart()
         SingTunStateStore.detachService(this)
@@ -224,6 +250,54 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
     private fun enqueueWorker(block: () -> Unit) {
         if (isDestroyed.get() || workerExecutor.isShutdown) return
         runCatching { workerExecutor.execute(block) }
+    }
+
+    private fun registerPowerStateReceiver() {
+        if (isDestroyed.get()) return
+        if (isPowerReceiverRegistered.compareAndSet(false, true)) {
+            val filter = IntentFilter().apply {
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    powerStateReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            }.onFailure {
+                isPowerReceiverRegistered.set(false)
+            }
+        }
+    }
+
+    private fun unregisterPowerStateReceiver() {
+        if (isPowerReceiverRegistered.compareAndSet(true, false)) {
+            runCatching { unregisterReceiver(powerStateReceiver) }
+        }
+    }
+
+    private fun requestPauseIfRunning() {
+        if (isDestroyed.get() || !SingTunStateStore.isStartDesired()) return
+        if (commandServer == null) return
+        if (isDevicePaused.compareAndSet(false, true)) {
+            enqueueWorker {
+                if (!isDestroyed.get() && SingTunStateStore.isStartDesired() && isDevicePaused.get()) {
+                    runCatching { commandServer?.pause() }
+                }
+            }
+        }
+    }
+
+    private fun requestWakeIfPaused() {
+        if (isDevicePaused.compareAndSet(true, false)) {
+            enqueueWorker {
+                if (!isDestroyed.get() && SingTunStateStore.isStartDesired() && !isDevicePaused.get()) {
+                    runCatching { commandServer?.wake() }
+                }
+            }
+        }
     }
 
     private fun interruptInFlightStart() {
@@ -303,6 +377,7 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
             SingTunStateStore.updateState(VpnStatus.CONNECTING, null, profile.name, localProxyPort = null)
         }
         try {
+            registerPowerStateReceiver()
             val server = ensureCommandServer()
             val ruleSetSnapshot = if (settings.blockAds) {
                 app.adblockRuleSetManager.resolveAvailable(dualLayerPro = settings.adblockDualLayerDns)
@@ -315,6 +390,9 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
                 bypassPackages = settings.adblockBypassPackages,
                 localRuleSets = ruleSetSnapshot?.entries.orEmpty()
             )
+            val hasPackageRules = settings.blockAds && adblockConfig.bypassPackages.any { it.isNotBlank() }
+            platformBridge?.updatePackageRulesState(hasPackageRules)
+            isDevicePaused.set(false)
             var proxyPort = allocateLoopbackPort()
             val proxyUsername = "st-" + UUID.randomUUID().toString().replace("-", "").take(12)
             val proxyPassword = UUID.randomUUID().toString().replace("-", "")
@@ -389,13 +467,16 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
             val msg = ex.message ?: "TUN başlatılamadı."
             val rollbackServer = commandServer
             if (isReload && previousSnapshot != null && rollbackServer != null) {
+                val prev = previousSnapshot.appliedSettings
+                val prevHasPackageRules = prev.blockAds && prev.adblockBypassPackages.any { it.isNotBlank() }
+                platformBridge?.updatePackageRulesState(prevHasPackageRules)
+                isDevicePaused.set(false)
                 val rolledBack = runCatching {
                     val override = OverrideOptions().apply { autoRedirect = false }
                     rollbackServer.startOrReloadService(previousSnapshot.configJson, override)
                 }.isSuccess
                 if (rolledBack && !isDestroyed.get() && SingTunStateStore.isStartDesired()) {
                     lastWorkingSnapshot = previousSnapshot
-                    val prev = previousSnapshot.appliedSettings
                     runCatching {
                         repo.updateSettings { cur ->
                             cur.copy(
@@ -432,6 +513,7 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
 
     private fun teardownNativeResources() {
         synchronized(teardownLock) {
+            isDevicePaused.set(false)
             val server = commandServer
             val bridge = platformBridge
             commandServer = null
@@ -451,6 +533,7 @@ class SingTunVpnService : VpnService(), CommandServerHandler {
             return
         }
         stoppedDueToError = false
+        unregisterPowerStateReceiver()
         teardownNativeResources()
         SingTunStateStore.updateState(VpnStatus.DISCONNECTED, null)
         stopForegroundAndSelf(startId)

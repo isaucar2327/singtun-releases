@@ -37,27 +37,28 @@ class SingBoxConfigBuilderTest {
         // Log level warn for minimum CPU/disk overhead
         assertEquals("warn", root.getJSONObject("log").getString("level"))
 
-        // Android VpnService uses gVisor TUN stack so TCP doesn't stall on kernel/system NAT
+        // Android VpnService uses gVisor TUN stack so TCP doesn't stall on kernel/system NAT,
+        // with Android-optimal MTU 9000 to cut per-packet syscall and GC overhead.
         val tun = root.getJSONArray("inbounds").getJSONObject(0)
         assertEquals("tun", tun.getString("type"))
         assertEquals("gvisor", tun.getString("stack"))
         assertTrue(tun.getBoolean("auto_route"))
         assertTrue(tun.getBoolean("strict_route"))
-        assertEquals(1400, tun.getInt("mtu"))
+        assertEquals(9000, tun.getInt("mtu"))
 
-        // Route rules: sniff(100ms) -> hijack-dns -> ip_version 6 reject -> port 853 reject -> LAN direct -> final proxy
+        // Route rules (blockAds=false): ip_version 6 reject -> port 853 reject -> port 53 hijack-dns -> LAN direct (no sniff)
         val route = root.getJSONObject("route")
         assertEquals("proxy", route.getString("final"))
         assertEquals("remote_dns", route.getString("default_domain_resolver"))
         val rules = route.getJSONArray("rules")
-        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
-        assertEquals("100ms", rules.getJSONObject(0).getString("timeout"))
-        assertEquals("hijack-dns", rules.getJSONObject(1).getString("action"))
-        assertEquals(6, rules.getJSONObject(2).getInt("ip_version"))
-        assertEquals("reject", rules.getJSONObject(2).getString("action"))
-        assertEquals(853, rules.getJSONObject(3).getJSONArray("port").getInt(0))
-        assertEquals("reject", rules.getJSONObject(3).getString("action"))
-        val lanRule = rules.getJSONObject(4)
+        assertEquals(4, rules.length())
+        assertEquals(6, rules.getJSONObject(0).getInt("ip_version"))
+        assertEquals("reject", rules.getJSONObject(0).getString("action"))
+        assertEquals(853, rules.getJSONObject(1).getJSONArray("port").getInt(0))
+        assertEquals("reject", rules.getJSONObject(1).getString("action"))
+        assertEquals(53, rules.getJSONObject(2).getJSONArray("port").getInt(0))
+        assertEquals("hijack-dns", rules.getJSONObject(2).getString("action"))
+        val lanRule = rules.getJSONObject(3)
         assertFalse(lanRule.has("ip_is_private"))
         val lanCidrs = (0 until lanRule.getJSONArray("ip_cidr").length()).map {
             lanRule.getJSONArray("ip_cidr").getString(it)
@@ -77,19 +78,21 @@ class SingBoxConfigBuilderTest {
         assertEquals("3d", optimistic.getString("timeout"))
         assertEquals("proxy", dns.getJSONArray("servers").getJSONObject(0).getString("detour"))
 
-        // Experimental persistent cache_file with store_dns
+        // Experimental cache_file with store_dns disabled (avoids bbolt fsync per DNS lookup)
         val cacheFile = root.getJSONObject("experimental").getJSONObject("cache_file")
         assertTrue(cacheFile.getBoolean("enabled"))
         assertEquals("cache.db", cacheFile.getString("path"))
-        assertTrue(cacheFile.getBoolean("store_dns"))
+        assertFalse(cacheFile.getBoolean("store_dns"))
 
-        // Proxy outbound matches Windows SingTun Reality + uTLS + Vision fields
+        // Proxy outbound matches Windows SingTun Reality + uTLS + Vision fields + relaxed keepalive
         val proxy = root.getJSONArray("outbounds").getJSONObject(0)
         assertEquals("vless", proxy.getString("type"))
         assertEquals("proxy", proxy.getString("tag"))
         assertEquals("203.0.113.10", proxy.getString("server"))
         assertEquals(443, proxy.getInt("server_port"))
         assertEquals("xtls-rprx-vision", proxy.getString("flow"))
+        assertEquals("10m", proxy.getString("tcp_keep_alive"))
+        assertEquals("2m", proxy.getString("tcp_keep_alive_interval"))
         val tls = proxy.getJSONObject("tls")
         assertTrue(tls.getBoolean("enabled"))
         assertEquals("g.whatsapp.net", tls.getString("server_name"))
@@ -138,30 +141,50 @@ class SingBoxConfigBuilderTest {
         assertEquals("dns.adguard-dns.com", remoteTls.getString("server_name"))
 
         val rules = root.getJSONObject("route").getJSONArray("rules")
-        // 0: sniff, 1: hijack-dns, 2: ipv6 reject, 3: port 853 reject,
-        // 4: user-allowlist -> proxy, 5: bypass packages -> proxy,
-        // 6: dohBypassDomains -> reject (fallback while hagezi-doh.srs absent),
-        // 7: dohBypassIpCidrs:443 -> reject, 8: LAN -> direct
-        assertEquals(853, rules.getJSONObject(3).getJSONArray("port").getInt(0))
-        assertEquals("reject", rules.getJSONObject(3).getString("action"))
-        assertEquals("user-allowlist", rules.getJSONObject(4).getJSONArray("rule_set").getString(0))
-        assertEquals("proxy", rules.getJSONObject(4).getString("outbound"))
+        // 0: ipv6 reject, 1: port 853 reject, 2: port 53 hijack-dns, 3: LAN -> direct,
+        // 4: scoped sniff (ports 80,443; http/tls/quic; 100ms),
+        // 5: user-allowlist -> proxy, 6: bypass packages -> proxy,
+        // 7: dohBypassDomains -> reject (fallback while hagezi-doh.srs absent),
+        // 8: dohBypassIpCidrs:443 -> reject
+        assertEquals(6, rules.getJSONObject(0).getInt("ip_version"))
+        assertEquals("reject", rules.getJSONObject(0).getString("action"))
+        assertEquals(853, rules.getJSONObject(1).getJSONArray("port").getInt(0))
+        assertEquals("reject", rules.getJSONObject(1).getString("action"))
+        assertEquals(53, rules.getJSONObject(2).getJSONArray("port").getInt(0))
+        assertEquals("hijack-dns", rules.getJSONObject(2).getString("action"))
+        assertFalse(rules.getJSONObject(3).has("ip_is_private"))
+        assertEquals("direct", rules.getJSONObject(3).getString("outbound"))
+
+        val sniffRule = rules.getJSONObject(4)
+        assertEquals("sniff", sniffRule.getString("action"))
+        assertEquals("100ms", sniffRule.getString("timeout"))
+        val sniffPorts = (0 until sniffRule.getJSONArray("port").length()).map {
+            sniffRule.getJSONArray("port").getInt(it)
+        }
+        assertEquals(listOf(80, 443), sniffPorts)
+        val sniffers = (0 until sniffRule.getJSONArray("sniffer").length()).map {
+            sniffRule.getJSONArray("sniffer").getString(it)
+        }
+        assertEquals(listOf("http", "tls", "quic"), sniffers)
+
+        assertEquals("user-allowlist", rules.getJSONObject(5).getJSONArray("rule_set").getString(0))
         assertEquals("proxy", rules.getJSONObject(5).getString("outbound"))
-        val bypassPkgs = (0 until rules.getJSONObject(5).getJSONArray("package_name").length()).map {
-            rules.getJSONObject(5).getJSONArray("package_name").getString(it)
+        assertEquals("proxy", rules.getJSONObject(6).getString("outbound"))
+        val bypassPkgs = (0 until rules.getJSONObject(6).getJSONArray("package_name").length()).map {
+            rules.getJSONObject(6).getJSONArray("package_name").getString(it)
         }
         assertTrue("com.whatsapp" in bypassPkgs)
         assertTrue("tr.gov.turkiye.edevlet.kapisi" in bypassPkgs)
 
-        val bypassDomains = rules.getJSONObject(6).getJSONArray("domain")
+        val bypassDomains = rules.getJSONObject(7).getJSONArray("domain")
         assertEquals("dns.google", bypassDomains.getString(0))
-        assertEquals("reject", rules.getJSONObject(6).getString("action"))
+        assertEquals("reject", rules.getJSONObject(7).getString("action"))
         val domainList = (0 until bypassDomains.length()).map { bypassDomains.getString(it) }
         assertTrue("use-application-dns.net" in domainList)
         assertTrue("mask.icloud.com" in domainList)
         assertTrue("dns.nextdns.io" in domainList)
 
-        val ipRule = rules.getJSONObject(7)
+        val ipRule = rules.getJSONObject(8)
         assertEquals(443, ipRule.getJSONArray("port").getInt(0))
         assertEquals("reject", ipRule.getString("action"))
         val cidrList = (0 until ipRule.getJSONArray("ip_cidr").length()).map {
@@ -171,8 +194,6 @@ class SingBoxConfigBuilderTest {
         assertTrue("1.1.1.1/32" in cidrList)
         assertTrue("1.1.1.2/32" in cidrList)
         assertTrue("94.140.15.15/32" in cidrList)
-        assertFalse(rules.getJSONObject(8).has("ip_is_private"))
-        assertEquals("direct", rules.getJSONObject(8).getString("outbound"))
 
         val dnsRules = dns.getJSONArray("rules")
         assertEquals(3, dnsRules.length())
@@ -186,7 +207,7 @@ class SingBoxConfigBuilderTest {
         val inbounds = root.getJSONArray("inbounds")
         assertEquals(2, inbounds.length())
         assertEquals("gvisor", inbounds.getJSONObject(0).getString("stack"))
-        assertEquals(1400, inbounds.getJSONObject(0).getInt("mtu"))
+        assertEquals(9000, inbounds.getJSONObject(0).getInt("mtu"))
         val localProxy = inbounds.getJSONObject(1)
         assertEquals("mixed", localProxy.getString("type"))
         assertEquals("local-sub-in", localProxy.getString("tag"))
@@ -257,19 +278,21 @@ class SingBoxConfigBuilderTest {
         }
         assertEquals(listOf("ads-doh", "ads-core", "ads-tr"), dnsBlockTags)
 
-        // Route rules: allow -> bypass pkg -> ads-doh reject -> doh IP:443 reject -> block tags reject -> LAN direct
+        // Route rules: ipv6 reject -> port 853 reject -> port 53 hijack-dns -> LAN direct ->
+        // scoped sniff -> allow -> bypass pkg -> ads-doh reject -> doh IP:443 reject -> block tags reject
         val routeRules = root.getJSONObject("route").getJSONArray("rules")
-        assertEquals("user-allowlist", routeRules.getJSONObject(4).getJSONArray("rule_set").getString(0))
-        assertEquals("proxy", routeRules.getJSONObject(4).getString("outbound"))
+        assertEquals("sniff", routeRules.getJSONObject(4).getString("action"))
+        assertEquals("user-allowlist", routeRules.getJSONObject(5).getJSONArray("rule_set").getString(0))
         assertEquals("proxy", routeRules.getJSONObject(5).getString("outbound"))
-        assertEquals("ads-doh", routeRules.getJSONObject(6).getJSONArray("rule_set").getString(0))
-        assertEquals("reject", routeRules.getJSONObject(6).getString("action"))
+        assertEquals("proxy", routeRules.getJSONObject(6).getString("outbound"))
+        assertEquals("ads-doh", routeRules.getJSONObject(7).getJSONArray("rule_set").getString(0))
         assertEquals("reject", routeRules.getJSONObject(7).getString("action"))
-        val routeBlockTags = (0 until routeRules.getJSONObject(8).getJSONArray("rule_set").length()).map {
-            routeRules.getJSONObject(8).getJSONArray("rule_set").getString(it)
+        assertEquals("reject", routeRules.getJSONObject(8).getString("action"))
+        val routeBlockTags = (0 until routeRules.getJSONObject(9).getJSONArray("rule_set").length()).map {
+            routeRules.getJSONObject(9).getJSONArray("rule_set").getString(it)
         }
         assertEquals(listOf("ads-core", "ads-tr"), routeBlockTags)
-        assertEquals("reject", routeRules.getJSONObject(8).getString("action"))
+        assertEquals("reject", routeRules.getJSONObject(9).getString("action"))
     }
 
     @Test
@@ -304,11 +327,11 @@ class SingBoxConfigBuilderTest {
         assertEquals(listOf("ads-doh", "ads-core", "ads-mobile-aw", "ads-mobile-adaway"), dnsBlockTags)
 
         val routeRules = root.getJSONObject("route").getJSONArray("rules")
-        val routeBlockTags = (0 until routeRules.getJSONObject(8).getJSONArray("rule_set").length()).map {
-            routeRules.getJSONObject(8).getJSONArray("rule_set").getString(it)
+        val routeBlockTags = (0 until routeRules.getJSONObject(9).getJSONArray("rule_set").length()).map {
+            routeRules.getJSONObject(9).getJSONArray("rule_set").getString(it)
         }
         assertEquals(listOf("ads-core", "ads-mobile-aw", "ads-mobile-adaway"), routeBlockTags)
-        assertEquals("reject", routeRules.getJSONObject(8).getString("action"))
+        assertEquals("reject", routeRules.getJSONObject(9).getString("action"))
     }
 
     @Test

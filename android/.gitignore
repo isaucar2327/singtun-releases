@@ -1,0 +1,24 @@
+# Secrets, signing & local machine config (never commit)
+local.properties
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+*.env
+profiles.json
+settings.json
+config.json
+
+# Build outputs, caches & temporary logs
+.gradle/
+.kotlin/
+.idea/
+build/
+app/build/
+*.log
+*.apk
+*.aab
+*.iml

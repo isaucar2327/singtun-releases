@@ -1069,6 +1069,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun measurePing(silent: Boolean = false) {
+        if (!isForeground) return
         if (SingTunStateStore.status.value != VpnStatus.CONNECTED) {
             if (!silent) showFeedback("Gecikme ölçmek için önce bağlanın.", isError = true)
             return

@@ -31,7 +31,7 @@ class SingTunApp : Application() {
             crashReportSource = "SingTun"
             appVersion = BuildConfig.VERSION_NAME
             appMarketingVersion = BuildConfig.VERSION_NAME
-            oomKillerEnabled = true
+            oomKillerEnabled = false
             powerReportEnabled = false
         }
         runCatching { Libbox.setup(options) }

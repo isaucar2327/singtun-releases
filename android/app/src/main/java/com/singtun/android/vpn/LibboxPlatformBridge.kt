@@ -2,6 +2,7 @@ package com.singtun.android.vpn
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.IpPrefix
 import android.net.LinkProperties
 import android.net.Network
@@ -60,6 +61,8 @@ class LibboxPlatformBridge(
 
     companion object {
         private const val TAG = "SingTunBridge"
+        private const val LINK_PROPS_DEBOUNCE_MS = 400L
+        private const val MAX_UID_CACHE_SIZE = 512
     }
 
     private data class TrackedNetworkState(
@@ -79,6 +82,10 @@ class LibboxPlatformBridge(
     private val monitorGeneration = AtomicLong(0L)
     private val trackedNetworks = ConcurrentHashMap<Network, TrackedNetworkState>()
     private val lastCapsSigByNetwork = ConcurrentHashMap<Network, Int>()
+    private val uidPackagesCache = ConcurrentHashMap<Int, List<String>>()
+
+    @Volatile
+    private var packageRulesActive: Boolean = false
 
     @Volatile
     private var activeNetwork: Network? = null
@@ -86,10 +93,16 @@ class LibboxPlatformBridge(
     @Volatile
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    private var pendingLinkPropsRunnable: Runnable? = null
+
     private var lastNotifiedIfName: String? = null
     private var lastNotifiedIfIndex: Int = -1
     private var lastNotifiedExpensive: Boolean = false
-    private var lastNotifiedLinkSig: String? = null
+
+    fun updatePackageRulesState(active: Boolean) {
+        uidPackagesCache.clear()
+        packageRulesActive = active
+    }
 
     @Volatile
     var tunPfd: ParcelFileDescriptor? = null
@@ -105,6 +118,8 @@ class LibboxPlatformBridge(
     fun unregisterMonitor() {
         synchronized(callbackLock) {
             monitorGeneration.incrementAndGet()
+            pendingLinkPropsRunnable?.let { monitorHandler.removeCallbacks(it) }
+            pendingLinkPropsRunnable = null
             networkCallback?.let { cb ->
                 runCatching { connectivity.unregisterNetworkCallback(cb) }
             }
@@ -117,13 +132,13 @@ class LibboxPlatformBridge(
             lastNotifiedIfName = null
             lastNotifiedIfIndex = -1
             lastNotifiedExpensive = false
-            lastNotifiedLinkSig = null
         }
     }
 
     fun close() {
         unregisterMonitor()
         closeTunPfd()
+        uidPackagesCache.clear()
         runCatching { monitorThread.quitSafely() }
     }
 
@@ -393,24 +408,11 @@ class LibboxPlatformBridge(
         return mask
     }
 
-    private fun linkPropertiesSignature(lp: LinkProperties?): String {
-        if (lp == null) return ""
-        val addrs = lp.linkAddresses
-            .mapNotNull { la ->
-                val ip = la.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                "$ip/${la.prefixLength}"
-            }
-            .sorted()
-            .joinToString(",")
-        val routes = lp.routes
-            .map { r ->
-                val dst = r.destination?.toString().orEmpty()
-                val gw = r.gateway?.hostAddress?.substringBefore('%').orEmpty()
-                "$dst->$gw"
-            }
-            .sorted()
-            .joinToString(",")
-        return "$addrs|$routes"
+    private fun cancelPendingLinkProps() {
+        synchronized(callbackLock) {
+            pendingLinkPropsRunnable?.let { monitorHandler.removeCallbacks(it) }
+            pendingLinkPropsRunnable = null
+        }
     }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
@@ -423,6 +425,8 @@ class LibboxPlatformBridge(
         val gen: Long
         val callback: ConnectivityManager.NetworkCallback
         synchronized(callbackLock) {
+            pendingLinkPropsRunnable?.let { monitorHandler.removeCallbacks(it) }
+            pendingLinkPropsRunnable = null
             networkCallback?.let { oldCb ->
                 runCatching { connectivity.unregisterNetworkCallback(oldCb) }
             }
@@ -434,6 +438,7 @@ class LibboxPlatformBridge(
             callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     if (monitorGeneration.get() != gen) return
+                    cancelPendingLinkProps()
                     handlePhysicalNetworkUpdate(network, listener)
                 }
 
@@ -442,16 +447,27 @@ class LibboxPlatformBridge(
                     val newSig = capsSignature(caps)
                     val prevSig = lastCapsSigByNetwork.put(network, newSig)
                     if (prevSig != null && prevSig == newSig) return
+                    cancelPendingLinkProps()
                     handlePhysicalNetworkUpdate(network, listener, caps = caps)
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                     if (monitorGeneration.get() != gen) return
-                    handlePhysicalNetworkUpdate(network, listener, linkProps = linkProperties)
+                    val runnable = Runnable {
+                        if (monitorGeneration.get() != gen) return@Runnable
+                        handlePhysicalNetworkUpdate(network, listener, linkProps = linkProperties)
+                    }
+                    synchronized(callbackLock) {
+                        if (monitorGeneration.get() != gen) return
+                        pendingLinkPropsRunnable?.let { monitorHandler.removeCallbacks(it) }
+                        pendingLinkPropsRunnable = runnable
+                        monitorHandler.postDelayed(runnable, LINK_PROPS_DEBOUNCE_MS)
+                    }
                 }
 
                 override fun onLost(network: Network) {
                     if (monitorGeneration.get() != gen) return
+                    cancelPendingLinkProps()
                     trackedNetworks.remove(network)
                     lastCapsSigByNetwork.remove(network)
                     if (activeNetwork != network) return
@@ -465,7 +481,6 @@ class LibboxPlatformBridge(
                             lastNotifiedIfName = null
                             lastNotifiedIfIndex = -1
                             lastNotifiedExpensive = false
-                            lastNotifiedLinkSig = null
                         }
                         listener.updateDefaultInterface("", -1, false, false)
                     }
@@ -549,12 +564,10 @@ class LibboxPlatformBridge(
     ) {
         val ifName = linkProps?.interfaceName?.takeIf { it.isNotBlank() } ?: return
         val isExpensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-        val linkSig = linkPropertiesSignature(linkProps)
         synchronized(interfaceLock) {
             if (ifName == lastNotifiedIfName &&
                 lastNotifiedIfIndex > 0 &&
-                isExpensive == lastNotifiedExpensive &&
-                linkSig == lastNotifiedLinkSig
+                isExpensive == lastNotifiedExpensive
             ) {
                 return
             }
@@ -564,15 +577,13 @@ class LibboxPlatformBridge(
         synchronized(interfaceLock) {
             if (ifName == lastNotifiedIfName &&
                 ifIndex == lastNotifiedIfIndex &&
-                isExpensive == lastNotifiedExpensive &&
-                linkSig == lastNotifiedLinkSig
+                isExpensive == lastNotifiedExpensive
             ) {
                 return
             }
             lastNotifiedIfName = ifName
             lastNotifiedIfIndex = ifIndex
             lastNotifiedExpensive = isExpensive
-            lastNotifiedLinkSig = linkSig
         }
         listener.updateDefaultInterface(ifName, ifIndex, isExpensive, false)
     }
@@ -667,16 +678,25 @@ class LibboxPlatformBridge(
         destinationPort: Int
     ): ConnectionOwner {
         val owner = ConnectionOwner()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return owner
+        if (!packageRulesActive || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return owner
         return runCatching {
-            val src = InetSocketAddress(InetAddress.getByName(sourceAddress), sourcePort)
-            val dst = InetSocketAddress(InetAddress.getByName(destinationAddress), destinationPort)
+            val srcAddr = InetAddresses.parseNumericAddress(sourceAddress)
+            val dstAddr = InetAddresses.parseNumericAddress(destinationAddress)
+            val src = InetSocketAddress(srcAddr, sourcePort)
+            val dst = InetSocketAddress(dstAddr, destinationPort)
             val uid = connectivity.getConnectionOwnerUid(ipProtocol, src, dst)
             if (uid != Process.INVALID_UID && uid >= 0) {
                 owner.userId = uid
-                val pkgs = vpnService.packageManager.getPackagesForUid(uid)
-                    ?.filter { it.isNotBlank() }
-                    .orEmpty()
+                val pkgs = uidPackagesCache[uid] ?: run {
+                    val resolved = vpnService.packageManager.getPackagesForUid(uid)
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    if (uidPackagesCache.size >= MAX_UID_CACHE_SIZE) {
+                        uidPackagesCache.clear()
+                    }
+                    uidPackagesCache[uid] = resolved
+                    resolved
+                }
                 if (pkgs.isNotEmpty()) {
                     owner.setAndroidPackageNames(ListStringIterator(pkgs))
                 }

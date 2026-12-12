@@ -142,6 +142,8 @@ object SingBoxConfigBuilder {
             }
             buildTls(profile)?.let { put("tls", it) }
             buildTransport(profile)?.let { put("transport", it) }
+            put("tcp_keep_alive", "10m")
+            put("tcp_keep_alive_interval", "2m")
             if (useLocalResolver) {
                 put("domain_resolver", "local_dns")
             }
@@ -246,7 +248,7 @@ object SingBoxConfigBuilder {
         localHttpPort: Int = 0,
         localHttpUsername: String = "",
         localHttpPassword: String = "",
-        mtu: Int = 1400,
+        mtu: Int = 9000,
         adblock: AdblockConfig = AdblockConfig()
     ): String {
         val serverIsDomain = !isIpLiteral(profile.server)
@@ -356,14 +358,22 @@ object SingBoxConfigBuilder {
         }
 
         val routeRules = JSONArray().apply {
-            put(JSONObject().put("action", "sniff").put("timeout", "100ms"))
-            put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
             if (blockIpv6) {
                 put(JSONObject().put("ip_version", 6).put("action", "reject"))
             }
             // Always reject DoT/DoQ (port 853) so Android Private DNS falls back to hijacked TUN DNS
             put(JSONObject().put("port", JSONArray(listOf(853))).put("action", "reject"))
+            // Hijack port 53 DNS before LAN bypass so TUN DNS (172.19.0.2:53) and LAN DNS never bypass remote_dns
+            put(JSONObject().put("port", JSONArray(listOf(53))).put("action", "hijack-dns"))
+            // Only bypass real RFC 1918 LAN ranges; never bypass carrier CGNAT (100.64.0.0/10)
+            put(JSONObject().put("ip_cidr", JSONArray(lanCidrs)).put("outbound", "direct"))
             if (blockAds) {
+                put(JSONObject().apply {
+                    put("port", JSONArray(listOf(80, 443)))
+                    put("action", "sniff")
+                    put("sniffer", JSONArray(listOf("http", "tls", "quic")))
+                    put("timeout", "100ms")
+                })
                 // Allow rules first (still tunneled through proxy — zero cellular leak)
                 put(JSONObject().apply {
                     put("rule_set", JSONArray(listOf(TAG_USER_ALLOWLIST)))
@@ -397,8 +407,6 @@ object SingBoxConfigBuilder {
                     })
                 }
             }
-            // Only bypass real RFC 1918 LAN ranges; never bypass carrier CGNAT (100.64.0.0/10)
-            put(JSONObject().put("ip_cidr", JSONArray(lanCidrs)).put("outbound", "direct"))
         }
 
         val tunAddresses = JSONArray(listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126"))
@@ -468,7 +476,7 @@ object SingBoxConfigBuilder {
                 put("cache_file", JSONObject().apply {
                     put("enabled", true)
                     put("path", "cache.db")
-                    put("store_dns", true)
+                    put("store_dns", false)
                 })
             })
         }
